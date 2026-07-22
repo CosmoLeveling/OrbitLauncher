@@ -1,0 +1,29 @@
+[package]
+name = "OrbitLauncher"
+version = "0.1.0"
+edition = "2024"
+
+# Enable a small amount of optimization in the dev profile.
+[profile.dev]
+opt-level = 1
+
+# Enable a large amount of optimization in the dev profile for dependencies.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+[dependencies]
+bevy = { version = "0.19.0", features = [
+  "debug",
+  "system_font_discovery",
+  "wayland",
+] }
+freedesktop-desktop-entry = "0.8.1"
+freedesktop-icons = "0.4.0"
+image = "0.25.10"
+resvg = "0.47.0"
