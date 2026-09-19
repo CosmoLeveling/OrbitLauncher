@@ -263,6 +263,7 @@ fn update_search_label(search: Res<SearchState>, mut query: Query<&mut Text, Wit
 
 struct AppEntry {
     name: String,
+    desktop_id: String,
     exec_args: Vec<String>,
     icon: Handle<Image>,
 }
@@ -298,6 +299,28 @@ struct OrbitVisual {
 /// This plugin group will add all the default plugins for a *Bevy* application:
 
 fn main() {
+    eprintln!("========== ORBIT ENVIRONMENT ==========");
+
+    for key in [
+        "XDG_SESSION_TYPE",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_DESKTOP",
+        "XDG_RUNTIME_DIR",
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_DATA_DIRS",
+        "PATH",
+    ] {
+        eprintln!(
+            "{}={}",
+            key,
+            std::env::var(key).unwrap_or_else(|_| "<MISSING>".into())
+        );
+    }
+
+    eprintln!("=======================================");
+
     App::new()
         .add_plugins((
             PanicHandlerPlugin,
@@ -325,8 +348,7 @@ fn main() {
                     focused: true,
                     resizable: false,
                     visible: true,
-                    resolution: WindowResolution::new(2560, 1440).with_scale_factor_override(1.0),
-                    ..default()
+                    window_mode: WindowMode::BorderlessFullscreen..default(),
                 }),
                 ..default()
             },
@@ -354,9 +376,8 @@ fn main() {
         .insert_resource(OrbitState::default())
         .insert_resource(CameraSettings::default())
         .insert_resource(PlanetSettings::default())
-        .insert_resource(PlanetMask::default())
-        .insert_resource(DebugSettings::from_args())
         .insert_resource(PlanetMask::from_args())
+        .insert_resource(DebugSettings::from_args())
         .insert_resource(SearchState::default())
         .insert_resource(FilteredApps::default())
         .add_systems(Startup, setup)
@@ -463,12 +484,33 @@ fn setup(
         .iter()
         .map(|app| AppEntry {
             name: app.name.clone(),
+            desktop_id: app.desktop_id.clone(),
             exec_args: app.exec_args.clone(),
             icon: load_icon(app, &mut images),
         })
         .collect();
 
-    let total = apps.len().max(1);
+    if apps.is_empty() {
+        eprintln!("No desktop applications were found.");
+
+        commands.insert_resource(AppRegistry { apps });
+
+        commands.spawn((
+            Text2d::new("No applications found"),
+            TextFont {
+                font_size: FontSize::Px(24.0),
+                font: FontSource::UiMonospace,
+                ..default()
+            },
+            TextColor(Color::WHITE),
+            TextLayout::justify(Justify::Center),
+            Transform::from_xyz(0.0, 0.0, 0.1),
+        ));
+
+        return;
+    }
+
+    let total = apps.len();
 
     for slot in 0..VISIBLE_SLOTS {
         let app_index = slot % total;
@@ -585,6 +627,7 @@ fn update_orbit(
     } else {
         registry.apps.len()
     };
+
     if total == 0 {
         return;
     }
@@ -649,6 +692,8 @@ fn update_orbit(
     }
 }
 
+// Ensure you have logging macros imported (e.g., use bevy::log::{info, warn};)
+
 fn handle_click(
     buttons: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window>,
@@ -704,15 +749,66 @@ fn handle_click(
     let Some(app) = registry.apps.get(app_index) else {
         return;
     };
-    let Some((program, args)) = app.exec_args.split_first() else {
-        return;
-    };
-
-    match Command::new(program).args(args).spawn() {
-        Ok(_) => {
-            info!("Launched {}", app.name);
-            exit.write(AppExit::Success);
+    #[cfg(target_os = "linux")]
+    {
+        match launch_app(app) {
+            Ok(_) => {
+                info!("Launched {} via desktop entry", app.name);
+                exit.write(AppExit::Success);
+            }
+            Err(e) => {
+                warn!("Failed to launch {} via desktop entry: {}", app.name, e);
+            }
         }
-        Err(e) => warn!("Failed to launch {}: {}", app.name, e),
+
+        return;
     }
+
+    #[cfg(target_os = "windows")]
+    {
+        let Some((program, args)) = app.exec_args.split_first() else {
+            return;
+        };
+
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C").arg(program).args(args);
+
+        match cmd.spawn() {
+            Ok(_) => {
+                info!("Launched {}", app.name);
+                exit.write(AppExit::Success);
+            }
+            Err(e) => {
+                warn!("Failed to launch {}: {}", app.name, e);
+            }
+        }
+
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let Some((program, args)) = app.exec_args.split_first() else {
+            return;
+        };
+
+        let mut cmd = Command::new("open");
+        cmd.arg("-a").arg(program).args(args);
+
+        match cmd.spawn() {
+            Ok(_) => {
+                info!("Launched {}", app.name);
+                exit.write(AppExit::Success);
+            }
+            Err(e) => {
+                warn!("Failed to launch {}: {}", app.name, e);
+            }
+        }
+    }
+}
+#[cfg(target_os = "linux")]
+fn launch_app(app: &AppEntry) -> std::io::Result<()> {
+    Command::new("gtk-launch").arg(&app.desktop_id).spawn()?;
+
+    Ok(())
 }
